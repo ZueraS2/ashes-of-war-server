@@ -1,0 +1,13 @@
+services:
+  - type: web
+    name: ashes-of-war-mmo-server
+    runtime: node
+    plan: free
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /api/health
+    envVars:
+      - key: NODE_VERSION
+        value: 22.15.0
+      - key: PVP_ENABLED
+        value: "false"
