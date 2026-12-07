@@ -232,20 +232,29 @@ function rowToCharacter(row) {
   };
 }
 
-const stmtGetAccount = db.prepare('SELECT username, password_hash, created_at, last_login FROM accounts WHERE username = ?');
-const stmtInsertAccount = db.prepare('INSERT INTO accounts (username, password_hash, created_at, last_login) VALUES (?, ?, ?, ?)');
-const stmtTouchLogin = db.prepare('UPDATE accounts SET last_login = ? WHERE username = ?');
-const stmtCountAccounts = db.prepare('SELECT COUNT(*) AS cnt FROM accounts');
-const stmtCountCharacters = db.prepare('SELECT COUNT(*) AS cnt FROM characters');
-const stmtCountListings = db.prepare('SELECT COUNT(*) AS cnt FROM marketplace_listings');
+// Node 22.15 node:sqlite compatibility: prepare on demand so statements never get finalized across calls
+function mkStmt(sql) {
+  return {
+    get: (...args) => db.prepare(sql).get(...args),
+    all: (...args) => db.prepare(sql).all(...args),
+    run: (...args) => db.prepare(sql).run(...args),
+  };
+}
 
-const stmtInsertSession = db.prepare('INSERT INTO sessions (token, username, created_at, expires_at, is_admin) VALUES (?, ?, ?, ?, ?)');
-const stmtGetSession = db.prepare('SELECT token, username, expires_at, is_admin FROM sessions WHERE token = ?');
-const stmtSetSessionAdmin = db.prepare('UPDATE sessions SET is_admin = ? WHERE token = ?');
-const stmtDeleteSession = db.prepare('DELETE FROM sessions WHERE token = ?');
+const stmtGetAccount = mkStmt('SELECT username, password_hash, created_at, last_login FROM accounts WHERE username = ?');
+const stmtInsertAccount = mkStmt('INSERT INTO accounts (username, password_hash, created_at, last_login) VALUES (?, ?, ?, ?)');
+const stmtTouchLogin = mkStmt('UPDATE accounts SET last_login = ? WHERE username = ?');
+const stmtCountAccounts = mkStmt('SELECT COUNT(*) AS cnt FROM accounts');
+const stmtCountCharacters = mkStmt('SELECT COUNT(*) AS cnt FROM characters');
+const stmtCountListings = mkStmt('SELECT COUNT(*) AS cnt FROM marketplace_listings');
 
-const stmtGetChar = db.prepare('SELECT * FROM characters WHERE username = ?');
-const stmtUpsertChar = db.prepare(`
+const stmtInsertSession = mkStmt('INSERT INTO sessions (token, username, created_at, expires_at, is_admin) VALUES (?, ?, ?, ?, ?)');
+const stmtGetSession = mkStmt('SELECT token, username, expires_at, is_admin FROM sessions WHERE token = ?');
+const stmtSetSessionAdmin = mkStmt('UPDATE sessions SET is_admin = ? WHERE token = ?');
+const stmtDeleteSession = mkStmt('DELETE FROM sessions WHERE token = ?');
+
+const stmtGetChar = mkStmt('SELECT * FROM characters WHERE username = ?');
+const stmtUpsertChar = mkStmt(`
   INSERT INTO characters (
     username, name, gender, skin_hex, hair_style, hair_color,
     level, xp, kills, cash, bank_cash, storage_slots, stat_points,
@@ -296,19 +305,19 @@ const stmtUpsertChar = db.prepare(`
     updated_at = excluded.updated_at
 `);
 
-const stmtListMarket = db.prepare(`
+const stmtListMarket = mkStmt(`
   SELECT id, seller_username, seller_name, item_type, qty, price, zone, created_at
   FROM marketplace_listings
   ORDER BY price ASC, created_at DESC
   LIMIT 200
 `);
-const stmtGetListing = db.prepare('SELECT * FROM marketplace_listings WHERE id = ?');
-const stmtInsertListing = db.prepare(`
+const stmtGetListing = mkStmt('SELECT * FROM marketplace_listings WHERE id = ?');
+const stmtInsertListing = mkStmt(`
   INSERT INTO marketplace_listings (seller_username, seller_name, item_type, qty, price, zone, created_at)
   VALUES (?, ?, ?, ?, ?, ?, ?)
 `);
-const stmtDeleteListing = db.prepare('DELETE FROM marketplace_listings WHERE id = ?');
-const stmtAddBankCash = db.prepare('UPDATE characters SET bank_cash = bank_cash + ?, updated_at = ? WHERE username = ?');
+const stmtDeleteListing = mkStmt('DELETE FROM marketplace_listings WHERE id = ?');
+const stmtAddBankCash = mkStmt('UPDATE characters SET bank_cash = bank_cash + ?, updated_at = ? WHERE username = ?');
 
 function isValidAdminCredentials(username, password) {
   if (cleanText(username, 20).toLowerCase() !== ADMIN_USERNAME) return false;
