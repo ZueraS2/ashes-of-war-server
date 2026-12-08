@@ -112,6 +112,7 @@ async function init() {
         bag_json TEXT NOT NULL DEFAULT '[]',
         bank_json TEXT NOT NULL DEFAULT '[]',
         stats_json TEXT NOT NULL DEFAULT '{}',
+        bastion_json TEXT NOT NULL DEFAULT '{}',
         updated_at BIGINT NOT NULL
       );
 
@@ -126,6 +127,7 @@ async function init() {
         created_at BIGINT NOT NULL
       );
     `);
+    try { await pgPool.query("ALTER TABLE characters ADD COLUMN IF NOT EXISTS bastion_json TEXT NOT NULL DEFAULT '{}'"); } catch { /* ignore */ }
     console.log('[DB] Connected to PostgreSQL cloud database (persistent).');
   } else {
     const { DatabaseSync } = require('node:sqlite');
@@ -210,6 +212,7 @@ async function init() {
       'ALTER TABLE characters ADD COLUMN storage_slots INTEGER NOT NULL DEFAULT 40',
       'ALTER TABLE characters ADD COLUMN stat_points INTEGER NOT NULL DEFAULT 0',
       'ALTER TABLE sessions ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0',
+      "ALTER TABLE characters ADD COLUMN bastion_json TEXT NOT NULL DEFAULT '{}'",
     ]) {
       try { sqliteDb.exec(ddl); } catch { /* already exists */ }
     }
@@ -352,7 +355,24 @@ function rowToCharacter(row) {
     bag: safeJsonParse(row.bag_json, []),
     bank: safeJsonParse(row.bank_json, []),
     stats: normalizeStats(safeJsonParse(row.stats_json, {})),
+    bastion: sanitizeBastion(safeJsonParse(row.bastion_json, null)),
     updatedAt: Number(row.updated_at) || 0,
+  };
+}
+
+function sanitizeBastion(raw) {
+  if (!raw || typeof raw !== 'object') {
+    return { crafted: false, active: false, hp: 1000, maxHp: 1000, weaponId: null, ammo: 0, bag: [] };
+  }
+  const maxHp = 1000;
+  return {
+    crafted: Boolean(raw.crafted),
+    active: Boolean(raw.crafted && raw.active !== false),
+    hp: Math.max(0, Math.min(maxHp, Math.round(num(raw.hp, maxHp)))),
+    maxHp,
+    weaponId: raw.weaponId ? cleanText(raw.weaponId, 40) : null,
+    ammo: Math.max(0, Math.min(9999, Math.floor(num(raw.ammo, 0)))),
+    bag: sanitizeItemList(raw.bag, 16),
   };
 }
 
@@ -532,6 +552,7 @@ async function saveCharacterState(username, data) {
     bag: data.bag !== undefined ? sanitizeItemList(data.bag, 40) : prev.bag,
     bank: data.bank !== undefined ? sanitizeItemList(data.bank, 120) : prev.bank,
     stats: mergedStats,
+    bastion: data.bastion !== undefined ? sanitizeBastion(data.bastion) : sanitizeBastion(prev.bastion),
   };
 
   await execute(`
@@ -541,14 +562,14 @@ async function saveCharacterState(username, data) {
       hp, hunger, thirst, pos_x, pos_z,
       weapon_slot, has_knife, knife_id, has_pistol, pistol_id, pistol_mag,
       has_rifle, rifle_id, mag_ammo, reserve_ammo,
-      equipped_json, bag_json, bank_json, stats_json, updated_at
+      equipped_json, bag_json, bank_json, stats_json, bastion_json, updated_at
     ) VALUES (
       ?, ?, ?, ?, ?, ?,
       ?, ?, ?, ?, ?, ?, ?,
       ?, ?, ?, ?, ?,
       ?, ?, ?, ?, ?, ?,
       ?, ?, ?, ?,
-      ?, ?, ?, ?, ?
+      ?, ?, ?, ?, ?, ?
     )
     ON CONFLICT(username) DO UPDATE SET
       name = excluded.name,
@@ -582,6 +603,7 @@ async function saveCharacterState(username, data) {
       bag_json = excluded.bag_json,
       bank_json = excluded.bank_json,
       stats_json = excluded.stats_json,
+      bastion_json = excluded.bastion_json,
       updated_at = excluded.updated_at
   `, [
     username,
@@ -616,6 +638,7 @@ async function saveCharacterState(username, data) {
     JSON.stringify(merged.bag),
     JSON.stringify(merged.bank),
     JSON.stringify(merged.stats),
+    JSON.stringify(merged.bastion),
     Date.now(),
   ]);
 

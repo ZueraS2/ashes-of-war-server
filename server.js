@@ -25,23 +25,78 @@ const players = new Map(); // ws -> playerState
 const SAFE_ZONE_X = -1344;
 const SAFE_ZONE_Z = 0;
 const SAFE_ZONE_RADIUS = 24.5;
+const SAFE_ZONES = [
+  { x: -1344, z: 0,    r: 24.5 }, // Safezone Oeste (Zona 1)
+  { x: -672,  z: -672, r: 24.5 }, // Posto Hospitalar (Zona 2)
+  { x: 0,     z: 0,    r: 24.5 }, // Bunker Central (Zona 3)
+  { x: 672,   z: -672, r: 24.5 }, // Base Militar (Zona 4)
+  { x: 0,     z: 1344, r: 24.5 }, // Terminal Aéreo (Zona 5)
+  { x: 1344,  z: 0,    r: 24.5 }, // Refúgio do Porto (Zona 6)
+];
 const MAX_SERVER_ZOMBIES = 180;
-const ZOMBIE_AOI_RADIUS = 82;       // cada jogador recebe apenas zumbis visíveis perto dele
-const ZOMBIE_RECYCLE_DIST = 96;     // recicla zumbis muito longe de todos os jogadores
-const MAX_ZOMBIES_PER_CLIENT = 58;  // cap por pacote para manter latência ultra-baixa
+const ZOMBIE_AOI_RADIUS = 82;
+const ZOMBIE_RECYCLE_DIST = 96;
+const MAX_ZOMBIES_PER_CLIENT = 58;
 const ZOMBIE_VARIANTS = ['civilian', 'survivor', 'worker', 'swat', 'street'];
+
+// 5 Bosses exclusivos modelados no Blender 5.2 (TITAN = mais forte com 1000 HP, lento!)
+const BOSS_DEFS = {
+  boss_titan:   { hp: 1000, speed: 1.52, dmg: 38, xp: 280, scale: 1.0, minTier: 3 },
+  boss_pyro:    { hp: 780,  speed: 2.20, dmg: 30, xp: 200, scale: 1.0, minTier: 4 },
+  boss_brute:   { hp: 680,  speed: 2.05, dmg: 28, xp: 175, scale: 1.0, minTier: 3 },
+  boss_toxic:   { hp: 560,  speed: 2.30, dmg: 25, xp: 150, scale: 1.0, minTier: 2 },
+  boss_stalker: { hp: 460,  speed: 4.05, dmg: 24, xp: 140, scale: 1.0, minTier: 2 },
+};
+
 let nextZombieId = 1;
 const serverZombies = [];
 const zombieById = new Map();
 
 function distToSafeZone(x, z) {
-  return Math.hypot(x - SAFE_ZONE_X, z - SAFE_ZONE_Z);
+  let best = Infinity;
+  for (let i = 0; i < SAFE_ZONES.length; i++) {
+    const s = SAFE_ZONES[i];
+    const d = Math.hypot(x - s.x, z - s.z);
+    if (d < best) best = d;
+  }
+  return best;
+}
+
+function getNearestSafeZone(x, z) {
+  let best = SAFE_ZONES[0];
+  let bestD = Infinity;
+  for (let i = 0; i < SAFE_ZONES.length; i++) {
+    const s = SAFE_ZONES[i];
+    const d = Math.hypot(x - s.x, z - s.z);
+    if (d < bestD) { bestD = d; best = s; }
+  }
+  return { sz: best, dist: bestD };
+}
+
+function pickBossTypeForTier(tier) {
+  if (tier >= 6) {
+    const pool = ['boss_titan', 'boss_titan', 'boss_pyro', 'boss_brute', 'boss_stalker', 'boss_toxic'];
+    return pool[Math.floor(Math.random() * pool.length)];
+  }
+  if (tier === 5) {
+    const pool = ['boss_titan', 'boss_pyro', 'boss_brute', 'boss_toxic', 'boss_stalker'];
+    return pool[Math.floor(Math.random() * pool.length)];
+  }
+  if (tier === 4) {
+    const pool = ['boss_brute', 'boss_pyro', 'boss_toxic', 'boss_stalker', 'boss_titan'];
+    return pool[Math.floor(Math.random() * pool.length)];
+  }
+  if (tier === 3) {
+    const pool = ['boss_brute', 'boss_toxic', 'boss_stalker', 'boss_titan'];
+    return pool[Math.floor(Math.random() * pool.length)];
+  }
+  return Math.random() < 0.5 ? 'boss_stalker' : 'boss_toxic';
 }
 
 // Progressão fiel às 6 Zonas do OpenWorldSystem.js (Oeste Azul -> Leste Roxa Endgame!)
 function getServerDangerZone(x, z) {
   const warp = Math.sin(x * 0.0024) * 95 + Math.cos(z * 0.0028) * 95;
-  const dist = distToSafeZone(x, z) + warp;
+  const dist = Math.hypot(x - SAFE_ZONE_X, z - SAFE_ZONE_Z) + warp;
   if (dist < 480) {
     return {
       tier: 1, id: 'blue', levelMin: 1, levelMax: 10,
@@ -55,7 +110,7 @@ function getServerDangerZone(x, z) {
       tier: 2, id: 'green', levelMin: 11, levelMax: 20,
       hpMult: 1.18, dmgMult: 1.04, spdMult: 1.00,
       targetNear: 22, clusterMin: 3, clusterMax: 5,
-      runnerChance: 0.28, swatChance: 0.14, bossChance: 0.0,
+      runnerChance: 0.28, swatChance: 0.14, bossChance: 0.04,
     };
   }
   if (dist < 1460) {
@@ -63,7 +118,7 @@ function getServerDangerZone(x, z) {
       tier: 3, id: 'yellow', levelMin: 21, levelMax: 30,
       hpMult: 1.58, dmgMult: 1.24, spdMult: 1.07,
       targetNear: 30, clusterMin: 4, clusterMax: 7,
-      runnerChance: 0.38, swatChance: 0.22, bossChance: 0.03,
+      runnerChance: 0.38, swatChance: 0.22, bossChance: 0.06,
     };
   }
   if (dist < 1980) {
@@ -71,7 +126,7 @@ function getServerDangerZone(x, z) {
       tier: 4, id: 'orange', levelMin: 31, levelMax: 40,
       hpMult: 2.08, dmgMult: 1.48, spdMult: 1.14,
       targetNear: 38, clusterMin: 5, clusterMax: 9,
-      runnerChance: 0.46, swatChance: 0.30, bossChance: 0.06,
+      runnerChance: 0.46, swatChance: 0.30, bossChance: 0.09,
     };
   }
   if (dist < 2520) {
@@ -79,14 +134,14 @@ function getServerDangerZone(x, z) {
       tier: 5, id: 'red', levelMin: 41, levelMax: 50,
       hpMult: 2.75, dmgMult: 1.78, spdMult: 1.20,
       targetNear: 46, clusterMin: 7, clusterMax: 12,
-      runnerChance: 0.52, swatChance: 0.40, bossChance: 0.10,
+      runnerChance: 0.52, swatChance: 0.40, bossChance: 0.12,
     };
   }
   return {
     tier: 6, id: 'purple', levelMin: 51, levelMax: 60,
     hpMult: 3.55, dmgMult: 2.15, spdMult: 1.26,
     targetNear: 54, clusterMin: 9, clusterMax: 15,
-    runnerChance: 0.56, swatChance: 0.48, bossChance: 0.14,
+    runnerChance: 0.56, swatChance: 0.48, bossChance: 0.16,
   };
 }
 
@@ -103,15 +158,18 @@ function removeServerZombieAt(idx) {
 }
 
 function createServerZombie(x, z, forcedZone = null) {
-  const r0 = distToSafeZone(x, z);
-  if (r0 < SAFE_ZONE_RADIUS + 8.0) {
-    const a = r0 > 0.1 ? Math.atan2(x - SAFE_ZONE_X, z - SAFE_ZONE_Z) : Math.random() * Math.PI * 2;
-    x = SAFE_ZONE_X + Math.sin(a) * (SAFE_ZONE_RADIUS + 12.0);
-    z = SAFE_ZONE_Z + Math.cos(a) * (SAFE_ZONE_RADIUS + 12.0);
+  const nearestSz = getNearestSafeZone(x, z);
+  if (nearestSz.dist < SAFE_ZONE_RADIUS + 8.0) {
+    const s = nearestSz.sz;
+    const a = nearestSz.dist > 0.1 ? Math.atan2(x - s.x, z - s.z) : Math.random() * Math.PI * 2;
+    x = s.x + Math.sin(a) * (SAFE_ZONE_RADIUS + 12.0);
+    z = s.z + Math.cos(a) * (SAFE_ZONE_RADIUS + 12.0);
   }
 
   const dz = forcedZone || getServerDangerZone(x, z);
   const isBoss = dz.bossChance > 0 && Math.random() < dz.bossChance;
+  const bossType = isBoss ? pickBossTypeForTier(dz.tier) : '';
+  const bDef = isBoss ? BOSS_DEFS[bossType] : null;
 
   let variant;
   if (isBoss) {
@@ -127,7 +185,7 @@ function createServerZombie(x, z, forcedZone = null) {
   const isRunner = !isBoss && !isCrawler && Math.random() < dz.runnerChance;
   const scale = Number(
     (isBoss
-      ? (1.30 + Math.random() * 0.10)
+      ? 1.0
       : (variant === 'swat' ? (1.07 + Math.random() * 0.08) : (isRunner ? 0.94 : (0.97 + Math.random() * 0.10)))
     ).toFixed(2)
   );
@@ -138,12 +196,11 @@ function createServerZombie(x, z, forcedZone = null) {
   const levelDamageScale = 0.86 + levelRatio * 0.46;
   const levelSpeedScale = 0.92 + levelRatio * 0.18;
 
-  const rawHp = isBoss ? 320 : (variant === 'swat' ? 150 : (isRunner ? 76 : (isCrawler ? 62 : 100)));
-  const maxHp = Math.round(rawHp * dz.hpMult * levelHpScale);
-  const baseSpeed = (isBoss
-    ? 2.85
-    : (isCrawler ? 1.35 : (variant === 'swat' ? 2.25 : (isRunner ? 4.35 : (2.25 + Math.random() * 0.55))))
-  ) * dz.spdMult * levelSpeedScale;
+  const rawHp = variant === 'swat' ? 150 : (isRunner ? 76 : (isCrawler ? 62 : 100));
+  const maxHp = bDef ? bDef.hp : Math.round(rawHp * dz.hpMult * levelHpScale);
+  const baseSpeed = bDef
+    ? bDef.speed
+    : (isCrawler ? 1.35 : (variant === 'swat' ? 2.25 : (isRunner ? 4.35 : (2.25 + Math.random() * 0.55)))) * dz.spdMult * levelSpeedScale;
 
   return {
     id: `z_${nextZombieId++}`,
@@ -158,13 +215,16 @@ function createServerZombie(x, z, forcedZone = null) {
     isRunner,
     isCrawler,
     isBoss,
+    bossType,
+    bossDmg: bDef ? bDef.dmg : 0,
+    bossXp: bDef ? bDef.xp : 0,
     scale,
     skinIdx: Math.floor(Math.random() * 5),
     shirtIdx: Math.floor(Math.random() * 5),
     pantsIdx: Math.floor(Math.random() * 5),
     level,
     zoneTier: dz.tier,
-    dmgMult: dz.dmgMult * levelDamageScale * (isBoss ? 1.45 : 1.0),
+    dmgMult: dz.dmgMult * levelDamageScale,
     state: 'wander',
     dead: false,
     despawnTimer: 0,
@@ -797,8 +857,7 @@ wss.on('connection', (ws, req) => {
       if (z.hp <= 0) {
         z.dead = true;
         z.despawnTimer = 10.0;
-        const mult = z.isBoss ? 2.8 : (z.variant === 'swat' ? 1.4 : 1.0);
-        const xp = Math.round((16 + z.level * 2.4) * mult);
+        const xp = z.bossXp || Math.round((16 + z.level * 2.4) * (z.variant === 'swat' ? 1.4 : 1.0));
         broadcastNear(z.x, z.z, 95, {
           type: 'zombie_kill',
           zombieId: z.id,
@@ -807,6 +866,7 @@ wss.on('connection', (ws, req) => {
           level: z.level,
           zoneTier: z.zoneTier || 1,
           isBoss: Boolean(z.isBoss),
+          bossType: z.bossType || '',
           dx: r2(dx),
           dz: r2(dz),
           knockback: r2(kb),
@@ -915,8 +975,8 @@ setInterval(() => {
         mx = (dx / d) * moveSpd;
         mz = (dz / d) * moveSpd;
       } else if (z.attackCooldown <= 0) {
-        z.attackCooldown = z.isBoss ? 1.05 : 1.15;
-        const zDmg = Math.round(12 * z.dmgMult);
+        z.attackCooldown = z.bossType === 'boss_titan' ? 1.55 : (z.isBoss ? 1.05 : 1.15);
+        const zDmg = z.bossDmg || Math.round(12 * z.dmgMult);
         broadcastNear(z.x, z.z, 85, {
           type: 'zombie_attack',
           zombieId: z.id,
@@ -959,12 +1019,12 @@ setInterval(() => {
     if (Math.abs(mx) > 0.01 || Math.abs(mz) > 0.01) {
       let nx = clampWorld(z.x + mx * dt);
       let nz = clampWorld(z.z + mz * dt);
-      const dxS = nx - SAFE_ZONE_X;
-      const dzS = nz - SAFE_ZONE_Z;
-      const rSafe = Math.hypot(dxS, dzS);
-      if (rSafe < SAFE_ZONE_RADIUS + 0.8 && rSafe > 0.01) {
-        nx = SAFE_ZONE_X + (dxS / rSafe) * (SAFE_ZONE_RADIUS + 0.8);
-        nz = SAFE_ZONE_Z + (dzS / rSafe) * (SAFE_ZONE_RADIUS + 0.8);
+      const ns = getNearestSafeZone(nx, nz);
+      if (ns.dist < SAFE_ZONE_RADIUS + 0.8 && ns.dist > 0.01) {
+        const dxS = nx - ns.sz.x;
+        const dzS = nz - ns.sz.z;
+        nx = ns.sz.x + (dxS / ns.dist) * (SAFE_ZONE_RADIUS + 0.8);
+        nz = ns.sz.z + (dzS / ns.dist) * (SAFE_ZONE_RADIUS + 0.8);
         z.wanderAngle = Math.atan2(dxS, dzS);
       }
       z.x = nx;
@@ -1031,6 +1091,7 @@ setInterval(() => {
       run: z.isRunner ? 1 : 0,
       crw: z.isCrawler ? 1 : 0,
       boss: z.isBoss ? 1 : 0,
+      bt: z.bossType || '',
       sc: z.scale,
       si: z.skinIdx,
       shi: z.shirtIdx,
