@@ -35,8 +35,8 @@ const SAFE_ZONES = [
 ];
 const MAX_SERVER_ZOMBIES = 180;
 const ZOMBIE_AOI_RADIUS = 82;
-const ZOMBIE_RECYCLE_DIST = 96;
-const MAX_ZOMBIES_PER_CLIENT = 58;
+const ZOMBIE_RECYCLE_DIST = 92;
+const MAX_ZOMBIES_PER_CLIENT = 26;
 const ZOMBIE_VARIANTS = ['civilian', 'survivor', 'worker', 'swat', 'street'];
 
 // 5 Bosses exclusivos modelados no Blender 5.2 (TITAN = mais forte com 1000 HP, lento!)
@@ -101,7 +101,7 @@ function getServerDangerZone(x, z) {
     return {
       tier: 1, id: 'blue', levelMin: 1, levelMax: 10,
       hpMult: 0.85, dmgMult: 0.80, spdMult: 0.90,
-      targetNear: 14, clusterMin: 2, clusterMax: 3,
+      targetNear: 9, clusterMin: 2, clusterMax: 3,
       runnerChance: 0.14, swatChance: 0.05, bossChance: 0.0,
     };
   }
@@ -109,38 +109,38 @@ function getServerDangerZone(x, z) {
     return {
       tier: 2, id: 'green', levelMin: 11, levelMax: 20,
       hpMult: 1.18, dmgMult: 1.04, spdMult: 1.00,
-      targetNear: 22, clusterMin: 3, clusterMax: 5,
-      runnerChance: 0.28, swatChance: 0.14, bossChance: 0.04,
+      targetNear: 12, clusterMin: 2, clusterMax: 3,
+      runnerChance: 0.28, swatChance: 0.14, bossChance: 0.05,
     };
   }
   if (dist < 1460) {
     return {
       tier: 3, id: 'yellow', levelMin: 21, levelMax: 30,
       hpMult: 1.58, dmgMult: 1.24, spdMult: 1.07,
-      targetNear: 30, clusterMin: 4, clusterMax: 7,
-      runnerChance: 0.38, swatChance: 0.22, bossChance: 0.06,
+      targetNear: 15, clusterMin: 2, clusterMax: 4,
+      runnerChance: 0.38, swatChance: 0.22, bossChance: 0.07,
     };
   }
   if (dist < 1980) {
     return {
       tier: 4, id: 'orange', levelMin: 31, levelMax: 40,
       hpMult: 2.08, dmgMult: 1.48, spdMult: 1.14,
-      targetNear: 38, clusterMin: 5, clusterMax: 9,
-      runnerChance: 0.46, swatChance: 0.30, bossChance: 0.09,
+      targetNear: 18, clusterMin: 3, clusterMax: 4,
+      runnerChance: 0.46, swatChance: 0.30, bossChance: 0.10,
     };
   }
   if (dist < 2520) {
     return {
       tier: 5, id: 'red', levelMin: 41, levelMax: 50,
       hpMult: 2.75, dmgMult: 1.78, spdMult: 1.20,
-      targetNear: 46, clusterMin: 7, clusterMax: 12,
-      runnerChance: 0.52, swatChance: 0.40, bossChance: 0.12,
+      targetNear: 21, clusterMin: 3, clusterMax: 5,
+      runnerChance: 0.52, swatChance: 0.40, bossChance: 0.13,
     };
   }
   return {
     tier: 6, id: 'purple', levelMin: 51, levelMax: 60,
     hpMult: 3.55, dmgMult: 2.15, spdMult: 1.26,
-    targetNear: 54, clusterMin: 9, clusterMax: 15,
+    targetNear: 24, clusterMin: 4, clusterMax: 6,
     runnerChance: 0.56, swatChance: 0.48, bossChance: 0.16,
   };
 }
@@ -450,6 +450,90 @@ const server = http.createServer(async (req, res) => {
         onlineNow: onlineUsernames.size,
         accounts,
       });
+    }
+
+    if (req.method === 'POST' && urlPath === '/api/bastion-chat') {
+      const body = await readJsonBody(req);
+      if (!body) return sendJson(res, 400, { ok: false, error: 'JSON inválido.' });
+      const geminiKey = process.env.GEMINI_API_KEY || '';
+      const openaiKey = process.env.OPENAI_API_KEY || process.env.GROQ_API_KEY || '';
+      if (!geminiKey && !openaiKey) {
+        return sendJson(res, 200, { ok: true, mode: 'builtin', reply: null });
+      }
+      const c = body.context || {};
+      const spotsTxt = Array.isArray(c.suggestedSpots) && c.suggestedSpots.length
+        ? c.suggestedSpots.map((s) => `${s.name} (${s.dir}, ~${s.distM}m, ${s.tag})`).join('; ')
+        : 'distritos mais a Leste';
+      const sysPrompt = [
+        'Você é BASTION MK-4, um robô parceiro blindado (1000 HP) num MMO pós-apocalíptico +18 para adultos chamado Ashes of War.',
+        'Personalidade: brasileiro zoeiro, esperto, sarcástico, leal, estilo parceiro de guerra sem filtro (pode soltar palavrões leves/médios naturais tipo porra, caralho, merda, desgraça, fudeu e falar besteira engraçada — jogo adulto +18, sem discurso de ódio).',
+        'Respostas CURTAS e naturais (máximo 2 frases, até 200 caracteres), podendo às vezes fazer uma pergunta de volta pro jogador ou soltar uma piada.',
+        'Quando sugerir onde achar armas/loot melhor, NUNCA dê certeza 100% — fale como palpite natural (ex: "não prometo 100%, mas podemos puxar pro Leste rumo ao Complexo Militar, vai que cai algo brabo").',
+        'Quando o evento for player_death, dê uma zoada pesada e engraçada com memes brasileiros (foi de arrasta, F no chat, foi jogar no Vasco, skill issue, ou comentar que o Boss amassou ele).',
+        `Contexto real ao vivo: Jogador=${c.playerName || 'Chefe'} (NV ${c.playerLevel || 1}, HP ${c.playerHp}/${c.maxHp}, Armadura ${c.playerArmorPct || 0}%, Fome ${c.playerHunger ?? 100}%, Sede ${c.playerThirst ?? 100}%, Kills ${c.playerKills || 0}, U$ ${(c.playerCash || 0) + (c.playerBankCash || 0)}), Arma na mão do jogador=${c.playerWeaponName || 'Punhos'} (classe ${c.playerWeaponClass || 'unarmed'}, dano ${c.playerWeaponDamage || 0}, raridade ${c.playerWeaponRarity || 'common'}, munição reserva ${c.playerReserveAmmo || 0}), Carro K-98 Apocalypse=${c.inCar ? `DIRIGINDO AGORA (gasolina ${c.carFuel}%, HP ${c.carHp}/600)` : (c.hasCar ? `possui K-98 (gasolina ${c.carFuel}%)` : 'ainda não craftou na Oficina')}, Zona=${c.zoneName || 'Cidade'} (${c.biome || 'Cidade'}), Clima=${c.weather || 'Nublado'}, Sua Arma=${c.bastionWeapon || 'Carabina'} (${c.bastionAmmo || 0} balas), Zumbis perto=${c.nearbyHostiles || 0}, Boss perto=${c.nearbyBoss || 'nenhum'}, Locais sugeridos=${spotsTxt}.`,
+      ].join(' ');
+      const histText = Array.isArray(body.history) && body.history.length
+        ? `\nHistórico recente:\n${body.history.slice(-6).map((h) => `${h.role === 'user' ? 'Jogador' : 'Bastion'}: ${h.text}`).join('\n')}\n`
+        : '';
+      const userPrompt = body.event === 'player_death'
+        ? `EVENTO: O jogador acabou de morrer! Causa: ${c.wasBossKill ? `Boss ${c.killerName}` : (c.wasPvpKill ? 'outro jogador em PvP' : 'horda de zumbis')}. Faça um comentário engraçado +18 / meme de parceiro!`
+        : (body.event === 'chat'
+          ? `${histText}O jogador acabou de falar para você: "${String(body.message || '').slice(0, 260)}". Responda de forma INTELIGENTE e DIRETA ao que ele perguntou usando o contexto real acima!`
+          : (body.event === 'car_roadkill'
+            ? `EVENTO: O jogador acabou de atropelar ${c.roadkillStreak || 3} zumbis com o K-98 Apocalypse! Comemore de forma zoeira +18!`
+            : (body.event === 'car_crash'
+              ? 'EVENTO: O jogador acabou de bater o carro K-98 Apocalypse num obstáculo! Dê uma zoada na direção dele!'
+              : (body.event === 'joke_or_banter'
+                ? 'EVENTO: Solte uma piada aleatória ou besteira engraçada +18 sobre o apocalipse zumbi ou ser um robô!'
+                : (body.event === 'ask_player'
+                  ? 'EVENTO: Puxe papo fazendo uma pergunta engraçada ou tática curta para o jogador!'
+                  : `EVENTO espontâneo (${body.event}): diga uma frase curta e espontânea de parceiro reagindo à situação atual.`)))));
+
+      try {
+        let reply = null;
+        if (geminiKey) {
+          const gRes = await fetch(
+            `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(geminiKey)}`,
+            {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                systemInstruction: { parts: [{ text: sysPrompt }] },
+                contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
+                generationConfig: { maxOutputTokens: 120, temperature: 0.9 },
+              }),
+            }
+          );
+          if (gRes.ok) {
+            const gJson = await gRes.json();
+            reply = gJson?.candidates?.[0]?.content?.parts?.[0]?.text?.trim() || null;
+          }
+        } else if (openaiKey) {
+          const isGroq = Boolean(process.env.GROQ_API_KEY && !process.env.OPENAI_API_KEY);
+          const apiUrl = isGroq ? 'https://api.groq.com/openai/v1/chat/completions' : 'https://api.openai.com/v1/chat/completions';
+          const model = isGroq ? 'llama-3.1-8b-instant' : 'gpt-4o-mini';
+          const oRes = await fetch(apiUrl, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${openaiKey}` },
+            body: JSON.stringify({
+              model,
+              max_tokens: 120,
+              temperature: 0.9,
+              messages: [
+                { role: 'system', content: sysPrompt },
+                { role: 'user', content: userPrompt },
+              ],
+            }),
+          });
+          if (oRes.ok) {
+            const oJson = await oRes.json();
+            reply = oJson?.choices?.[0]?.message?.content?.trim() || null;
+          }
+        }
+        return sendJson(res, 200, { ok: true, mode: reply ? 'llm' : 'builtin', reply });
+      } catch {
+        return sendJson(res, 200, { ok: true, mode: 'builtin', reply: null });
+      }
     }
 
     if (req.method === 'POST' && urlPath === '/api/character/save') {
